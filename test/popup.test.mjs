@@ -682,7 +682,7 @@ function xlsxFile(name, sheets) {
 const ROSTER = [{
   name: 'all students',
   rows: [
-    ['Student', 'Last Name', 'First Name', 'Suffolk Email Address', 'Cumulative GPA'],
+    ['Student', 'Last Name', 'First Name', 'School Email Address', 'Cumulative GPA'],
     ['Ada Lovelace (U1)', 'Lovelace', 'Ada', 'ada@school.edu', 3.9],
     ['No Email (U2)', 'Email', 'No', '', 2.5],
     ['Grace Hopper (U3)', 'Hopper', 'Grace', 'grace@school.edu', 3.7]
