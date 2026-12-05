@@ -21,10 +21,15 @@
     }
   },
   "permissions": ["storage"],
+  "background": {
+    "service_worker": "background.js"
+  },
   "host_permissions": [
     "https://mail.google.com/*",
     "https://outlook.office.com/*",
-    "https://outlook.live.com/*"
+    "https://outlook.live.com/*",
+    "https://*.environment.api.powerplatform.com/*",
+    "https://*.logic.azure.com/*"
   ],
   "content_scripts": [
     {

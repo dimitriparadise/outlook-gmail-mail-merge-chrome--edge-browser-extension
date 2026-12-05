@@ -47,9 +47,16 @@ function isAutoSendOn() {
   return $('autoSend')?.checked ?? false;
 }
 
-// Message keys ending in "Send" hold the Auto-Send wording of the same message.
+// Power Automate mode (experiment): emails go out through the user's own HTTP-triggered flow.
+function isPowerAutomateMode() {
+  return $('composeMode')?.value === 'powerautomate';
+}
+
+// Message keys ending in "Pa" hold the Power Automate wording, keys ending in "Send" the Auto-Send wording.
 function tm(key, vars) {
-  return t(isAutoSendOn() ? `${key}Send` : key, vars);
+  if (isPowerAutomateMode() && hasOwn(UI_STRINGS.en, `${key}Pa`)) return t(`${key}Pa`, vars);
+  const sendsDirectly = isAutoSendOn() || isPowerAutomateMode();
+  return t(sendsDirectly && hasOwn(UI_STRINGS.en, `${key}Send`) ? `${key}Send` : key, vars);
 }
 
 function syncDraftActionLabels() {
@@ -451,7 +458,7 @@ async function restoreState() {
     if ($('sendControls')) $('sendControls').classList.remove('hidden');
     if ($('previewControls')) $('previewControls').classList.remove('hidden');
     syncRangeInputs();
-    renderStatus(t('restored', { done: openedCount(), total: generated.length }), 'ok');
+    renderStatus(tm('restored', { done: openedCount(), total: generated.length }), 'ok');
     renderPreview();
     renderReviewPanel();
   }
@@ -578,8 +585,19 @@ function renderStatus(text, cls = '') {
 
 function renderComposeModeHints() {
   const mode = $('composeMode')?.value ?? 'outlook';
-  if ($('composeModeHint')) $('composeModeHint').textContent = mode === 'gmail' ? t('composeHintGmail') : t('composeHintOutlook');
-  if ($('copyRecipientHint')) $('copyRecipientHint').textContent = mode === 'gmail' ? t('copyHintGmail') : t('copyHintOutlook');
+  const hint = { gmail: 'composeHintGmail', powerautomate: 'composeHintPa' }[mode] || 'composeHintOutlook';
+  const copyHint = { gmail: 'copyHintGmail', powerautomate: 'copyHintPa' }[mode] || 'copyHintOutlook';
+  if ($('composeModeHint')) $('composeModeHint').textContent = t(hint);
+  if ($('copyRecipientHint')) $('copyRecipientHint').textContent = t(copyHint);
+  // Power Automate sends by itself, so the Auto-Send option is replaced by the flow URL field.
+  if ($('paSettings')) $('paSettings').classList.toggle('hidden', mode !== 'powerautomate');
+  if ($('autoSendCallout')) $('autoSendCallout').classList.toggle('hidden', mode === 'powerautomate');
+  if ($('footerNote')) $('footerNote').textContent = t(mode === 'powerautomate' ? 'footerNotePa' : 'footerNote');
+  if ($('paUrlStatus')) {
+    const url = powerAutomateUrl();
+    $('paUrlStatus').textContent = !url ? '' : isPowerAutomateUrl(url) ? t('paUrlOk') : t('paUrlInvalid');
+    $('paUrlStatus').className = `hint ${url && !isPowerAutomateUrl(url) ? 'pa-url-bad' : 'pa-url-ok'}`;
+  }
 
   // Sync visual segmented buttons if present in DOM
   if (typeof document !== 'undefined' && document.querySelectorAll) {
@@ -785,7 +803,7 @@ async function loadSampleData() {
     cc: '',
     bcc: '',
     body: t('sampleBody'),
-    composeMode: $('composeMode')?.value === 'gmail' ? 'gmail' : 'outlook',
+    composeMode: $('composeMode')?.value || 'outlook',
     batchDelay: '2000',
     batchSize: 3
   });
@@ -883,7 +901,150 @@ function renderPreview(title) {
   syncPreviewControls();
 }
 
+// --- Power Automate sending (experiment) ---
+
+const PA_URL_KEY = 'powerAutomateFlowUrl';
+const PA_MIN_DELAY_MS = 2000; // Exchange Online allows about 30 messages per minute.
+
+function isPowerAutomateUrl(url) {
+  return /^https:\/\/[^/\s]+\.(powerplatform\.com|logic\.azure\.com)(:\d+)?\/\S*sig=/.test(String(url || '').trim());
+}
+
+function powerAutomateUrl() {
+  return ($('paFlowUrl')?.value ?? '').trim();
+}
+
+// The flow's "Send an email (V2)" takes HTML; keep the plain-text look of the template.
+function textToHtml(text) {
+  const lines = escapeHtml(text).split(/\r\n|\r|\n/).join('<br>\n');
+  return `<div style="font-family: Calibri, Arial, sans-serif; font-size: 11pt;">${lines}</div>`;
+}
+
+function powerAutomatePayload(msg) {
+  const join = value => splitRecipients(value).join(';');
+  return {
+    to: join(msg.email),
+    cc: join(msg.cc),
+    bcc: join(msg.bcc),
+    subject: String(msg.subject ?? ''),
+    body: textToHtml(msg.body)
+  };
+}
+
+// --- Background sending: the popup closes when it loses focus, so background.js runs the send loop ---
+
+const PA_JOB_KEY = 'paJob';
+
+// Identifies the recipient list a background job belongs to.
+function listSignature() {
+  return generated.map(msg => String(msg.email ?? '').trim().toLowerCase()).join(',');
+}
+
+function paErrorText(error) {
+  const info = error || {};
+  if (info.kind === 'nourl') return t('paUrlMissing');
+  if (info.kind === 'http') return t('paHttpError', { status: info.status, detail: info.detail });
+  if (info.kind === 'timeout') return t('paTimeout', { seconds: info.seconds });
+  if (info.kind === 'interrupted') return t('paInterrupted', { n: (info.index ?? 0) + 1 });
+  return t('paNetworkError', { error: info.detail || '-' });
+}
+
+async function sendPaOne(msg) {
+  const result = await chrome.runtime.sendMessage({ type: 'pa-send-one', payload: powerAutomatePayload(msg) });
+  if (!result?.ok) throw new Error(paErrorText(result?.error));
+}
+
+async function startPaJob(indices) {
+  if (isOpening || !indices.length) return;
+  const chosenDelay = Number.parseInt($('batchDelay')?.value || `${DEFAULT_DELAY_MS}`, 10) || DEFAULT_DELAY_MS;
+  setRangeOpening(true);
+  renderStatus(tm('openingProgress', { n: 1, total: indices.length }), 'ok');
+  try {
+    const result = await chrome.runtime.sendMessage({
+      type: 'pa-start',
+      signature: listSignature(),
+      delayMs: Math.max(chosenDelay, PA_MIN_DELAY_MS),
+      items: indices.map(index => ({ index, payload: powerAutomatePayload(generated[index]) }))
+    });
+    if (!result?.ok) throw new Error(t(result?.busy ? 'paBusy' : 'paStartFailed'));
+    // Progress arrives through chrome.storage.onChanged (see applyPaJob).
+  } catch (e) {
+    setRangeOpening(false);
+    renderStatus(e.message, 'error');
+  }
+}
+
+// Shows a background job's progress and records the emails it sent. A finished job is cleared once recorded.
+async function applyPaJob(job) {
+  if (!job || !Array.isArray(job.items) || !job.items.length) return;
+  if (job.signature !== listSignature()) {
+    if (job.status !== 'running') await chrome.storage.local.remove(PA_JOB_KEY);
+    return;
+  }
+
+  job.sent.forEach(index => openedRows.add(index));
+  const count = job.items.length;
+  const done = job.sent.length;
+  const start = job.items[0].index + 1;
+  const end = job.items[count - 1].index + 1;
+  const progressContainer = $('progressContainer');
+  const progressBar = $('progressBar');
+  if (progressBar) progressBar.style.width = `${Math.round((done / count) * 100)}%`;
+  if ($('paStopBtn')) $('paStopBtn').classList.toggle('hidden', job.status !== 'running');
+
+  if (job.status === 'running') {
+    if (progressContainer) progressContainer.classList.remove('hidden');
+    if (!isOpening) setRangeOpening(true);
+    renderStatus(`${tm('openingProgress', { n: Math.min(done + 1, count), total: count })}\n${t('paBackgroundNote')}`, 'ok');
+    renderBatchControls();
+    await saveState();
+    return;
+  }
+
+  setRangeOpening(false);
+  if (done) lastBatch = { start, end, at: job.updatedAt || Date.now() };
+  if (job.status === 'done') {
+    renderStatus(tm('rangeDone', { count, start, end, total: generated.length }), 'ok');
+  } else if (job.status === 'stopped') {
+    renderStatus(t('paStoppedByUser', { opened: done, count }), 'ok');
+  } else {
+    renderStatus(tm('rangeStopped', { opened: done, count, error: paErrorText(job.error) }), 'error');
+  }
+  await chrome.storage.local.remove(PA_JOB_KEY);
+  previewIndex = clampPreviewIndex(nextBatchIndices(generated.length, 1)[0] ?? previewIndex);
+  await saveState();
+  syncRangeInputs();
+  renderPreview();
+  setTimeout(() => progressContainer?.classList.add('hidden'), 1500);
+}
+
+async function syncPaJob() {
+  // Wakes the background worker so it can resume or close out a job it was running.
+  try { await chrome.runtime.sendMessage({ type: 'pa-wake' }); } catch { /* worker not reachable */ }
+  const job = (await chrome.storage.local.get(PA_JOB_KEY))[PA_JOB_KEY];
+  await applyPaJob(job);
+}
+
+if (chrome.storage?.onChanged) {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[PA_JOB_KEY]?.newValue) applyPaJob(changes[PA_JOB_KEY].newValue);
+  });
+}
+
+async function loadPowerAutomateUrl() {
+  const result = await chrome.storage.local.get(PA_URL_KEY);
+  if ($('paFlowUrl')) $('paFlowUrl').value = result[PA_URL_KEY] || '';
+  renderComposeModeHints();
+}
+
+// Sending is real and cannot be undone, so Power Automate mode asks once per run.
+function confirmPowerAutomateSend(count) {
+  return !isPowerAutomateMode() || confirm(t('paConfirmSend', { count }));
+}
+
+// Opens one compose tab, or in Power Automate mode sends the email right away.
 async function openDraftTab(msg) {
+  if (isPowerAutomateMode()) return sendPaOne(msg);
   return new Promise((resolve, reject) => {
     chrome.tabs.create({ url: composeUrl(msg), active: false }, () => {
       if (chrome.runtime?.lastError) reject(new Error(chrome.runtime.lastError.message));
@@ -902,7 +1063,7 @@ function setRangeOpening(opening) {
   for (const id of ['openRangeBtn', 'openBatchBtn', 'openNextBtn', 'sendTestBtn']) {
     if ($(id)) $(id).disabled = opening;
   }
-  if (opening && $('openRangeBtn')) $('openRangeBtn').textContent = t('openingButton');
+  if (opening && $('openRangeBtn')) $('openRangeBtn').textContent = tm('openingButton');
   if (!opening) syncDraftActionLabels();
 }
 
@@ -923,6 +1084,10 @@ function readyToOpen() {
   const issues = runPreflight();
   if (issues.length) {
     renderStatus(tm('fixPreflight') + renderPreflightIssues(issues), 'error');
+    return false;
+  }
+  if (isPowerAutomateMode() && !isPowerAutomateUrl(powerAutomateUrl())) {
+    renderStatus(t('paUrlMissing'), 'error');
     return false;
   }
   return true;
@@ -976,7 +1141,7 @@ function renderBatchControls() {
   const done = openedCount();
   const next = nextBatchIndices(total, size);
 
-  if ($('batchProgress')) $('batchProgress').textContent = total ? t('batchProgress', { done, total }) : '';
+  if ($('batchProgress')) $('batchProgress').textContent = total ? tm('batchProgress', { done, total }) : '';
   if ($('openBatchBtn')) {
     $('openBatchBtn').disabled = isOpening || !next.length;
     $('openBatchBtn').textContent = next.length
@@ -986,7 +1151,7 @@ function renderBatchControls() {
         start: next[0] + 1,
         end: next[next.length - 1] + 1
       })
-      : t('allBatchesDone');
+      : tm('allBatchesDone');
   }
   if ($('lastBatchNote')) {
     $('lastBatchNote').textContent = lastBatch ? t('lastBatchNote', { start: lastBatch.start, end: lastBatch.end, time: formatTime(lastBatch.at) }) : '';
@@ -995,6 +1160,7 @@ function renderBatchControls() {
 }
 
 async function openDraftRange(indices) {
+  if (isPowerAutomateMode()) return startPaJob(indices);
   if (isOpening || !indices.length) return;
   setRangeOpening(true);
   const start = indices[0] + 1;
@@ -1299,7 +1465,7 @@ function parsePlan(text) {
     cc: textField('cc'),
     bcc: textField('bcc'),
     body: textField('body'),
-    composeMode: settings.composeMode === 'gmail' ? 'gmail' : 'outlook',
+    composeMode: ['gmail', 'powerautomate'].includes(settings.composeMode) ? settings.composeMode : 'outlook',
     batchDelay: BATCH_DELAY_OPTIONS.includes(batchDelay) ? batchDelay : String(DEFAULT_DELAY_MS),
     batchSize: Number.isInteger(batchSize) && batchSize >= 1 && batchSize <= MAX_BATCH_SIZE ? batchSize : DEFAULT_BATCH_SIZE
   };
@@ -1446,7 +1612,16 @@ if ($('uiLanguage')) {
 if ($('composeMode')) {
   $('composeMode').addEventListener('change', () => {
     renderComposeModeHints();
+    syncDraftActionLabels();
     saveState();
+  });
+}
+
+if ($('paFlowUrl')) {
+  $('paFlowUrl').addEventListener('input', async () => {
+    renderComposeModeHints();
+    // Kept apart from the saved list and template, so plans and "Clear Data" never touch it.
+    await chrome.storage.local.set({ [PA_URL_KEY]: powerAutomateUrl() });
   });
 }
 
@@ -1702,7 +1877,7 @@ if ($('sendTestBtn')) {
       await saveState();
       renderStatus(tm('testOpened', { n: previewIndex + 1, email: testEmail }), 'ok');
     } catch (e) {
-      renderStatus(t('testFailed', { error: e.message }), 'error');
+      renderStatus(tm('testFailed', { error: e.message }), 'error');
     }
   });
 }
@@ -1711,8 +1886,16 @@ if ($('openBatchBtn')) {
   $('openBatchBtn').addEventListener('click', async () => {
     if (isOpening || !readyToOpen()) return;
     const indices = nextBatchIndices(generated.length, getBatchSize());
-    if (!indices.length) return renderStatus(t('allBatchesDone'), 'ok');
+    if (!indices.length) return renderStatus(tm('allBatchesDone'), 'ok');
+    if (!confirmPowerAutomateSend(indices.length)) return;
     await openDraftRange(indices);
+  });
+}
+
+if ($('paStopBtn')) {
+  $('paStopBtn').addEventListener('click', async () => {
+    await chrome.runtime.sendMessage({ type: 'pa-stop' });
+    renderStatus(t('paStopping'), 'ok');
   });
 }
 
@@ -1732,6 +1915,8 @@ if ($('openNextBtn')) {
     if (isOpening || !readyToOpen()) return;
     previewIndex = clampPreviewIndex(previewIndex);
     const msg = generated[previewIndex];
+    if (!confirmPowerAutomateSend(1)) return;
+    if (isPowerAutomateMode()) return startPaJob([previewIndex]);
 
     try {
       await openDraftTab(msg);
@@ -1757,6 +1942,7 @@ if ($('openRangeBtn')) {
     } catch (e) {
       return renderStatus(e.message, 'error');
     }
+    if (!confirmPowerAutomateSend(range.endIndex - range.startIndex + 1)) return;
     await openDraftRange(Array.from({ length: range.endIndex - range.startIndex + 1 }, (_, k) => range.startIndex + k));
   });
 }
@@ -1800,4 +1986,4 @@ if ($('wizardToggle')) {
 
 // Initial restoration
 applyLanguageSelection(detectUiLanguage());
-restoreState();
+restoreState().then(loadPowerAutomateUrl).then(syncPaJob);

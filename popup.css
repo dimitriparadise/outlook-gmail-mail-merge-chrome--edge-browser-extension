@@ -186,6 +186,7 @@ label:first-of-type {
 input[type="text"],
 input[type="number"],
 input[type="email"],
+input[type="password"],
 textarea,
 select {
   width: 100%;
@@ -1076,4 +1077,26 @@ main.wizard[data-current-step="4"] [data-step]:not([data-step~="4"]) {
   border: 1px solid var(--error-border);
   border-radius: var(--radius-sm);
   white-space: pre-line;
+}
+
+/* Power Automate mode (experiment) */
+.segmented-btn {
+  padding: 6px 8px;
+}
+
+#paSettings {
+  background: #eef4fb;
+  border-color: #c7dcf3;
+}
+
+#paSettings label {
+  margin-top: 0;
+}
+
+.pa-url-ok {
+  color: var(--success-text);
+}
+
+.pa-url-bad {
+  color: var(--error-text);
 }

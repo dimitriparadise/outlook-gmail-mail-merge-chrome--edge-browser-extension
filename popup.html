@@ -131,15 +131,27 @@
         <button type="button" class="segmented-btn" data-mode="gmail">
           <span>Gmail</span>
         </button>
+        <button type="button" class="segmented-btn" data-mode="powerautomate">
+          <span>Power Automate</span>
+        </button>
       </div>
       <!-- Hidden native select for 100% test & programmatic compatibility -->
       <select id="composeMode" style="display: none;">
         <option value="outlook">Outlook Mode</option>
         <option value="gmail">Gmail Mode</option>
+        <option value="powerautomate">Power Automate Mode</option>
       </select>
       <p id="composeModeHint" class="hint"></p>
 
-      <div class="setting-callout">
+      <!-- Power Automate mode (experiment): the flow URL is stored on its own, never in plans -->
+      <div id="paSettings" class="setting-callout hidden">
+        <label for="paFlowUrl" data-i18n="paUrlLabel">Flow URL (HTTP trigger)</label>
+        <input id="paFlowUrl" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="paUrlPlaceholder" placeholder="https://…powerplatform.com/…" />
+        <p id="paUrlStatus" class="hint"></p>
+        <p class="hint" data-i18n="paUrlHint">Stored only in this browser, never in exported plans. Anyone with this URL can send email as you, so keep it private.</p>
+      </div>
+
+      <div id="autoSendCallout" class="setting-callout">
         <label class="checkbox-label">
           <input type="checkbox" id="autoSend" />
           <span data-i18n="autoSendLabel">Auto-Send Drafts</span>
@@ -207,6 +219,7 @@
           <span id="batchProgress" class="batch-progress"></span>
         </div>
         <button id="openBatchBtn" type="button">Open Next Batch</button>
+        <button id="paStopBtn" type="button" class="text-toggle-btn hidden" data-i18n="paStop">Stop sending</button>
         <p id="lastBatchNote" class="hint"></p>
         <button id="resetProgressBtn" type="button" class="text-toggle-btn" data-i18n="resetProgress">Reset progress</button>
       </div>
@@ -237,7 +250,7 @@
 
     <div class="footer-note">
       <button type="button" id="wizardToggle" class="text-toggle-btn">Show all steps on one page</button>
-      <div data-i18n="footerNote">🔒 100% local: your data never leaves your browser.</div>
+      <div id="footerNote" data-i18n="footerNote">🔒 100% local: your data never leaves your browser.</div>
       <a id="helpLink" href="https://github.com/dimitriparadise/outlook-gmail-mail-merge-chrome--edge-browser-extension/issues" target="_blank" rel="noopener" data-i18n="helpLink">Questions or problems? Ask on GitHub</a>
     </div>
   </main>
